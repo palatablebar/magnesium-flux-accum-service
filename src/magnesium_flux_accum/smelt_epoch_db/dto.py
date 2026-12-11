@@ -72,6 +72,20 @@ class TapCommitReceipt:
 
 
 @dataclass(frozen=True)
+class CommittedShardArchive:
+    """Archived per-commit shard sufficient statistics used for deferred retraction and recovery."""
+
+    commit_key: str
+    epoch_version: int
+    activation_seq: int
+    watermark_ms: int
+    decay_hint: float
+    shards_payload: dict[str, Any]
+    response_payload: dict[str, Any]
+    created_at_ms: int = 0
+
+
+@dataclass(frozen=True)
 class HearthSnapshotRecord:
     """Checkpointed per-hearth reduction digest saved per refining epoch."""
 

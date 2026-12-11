@@ -33,7 +33,7 @@ PYTHONPATH=src python3 -m magnesium_flux_accum.cli serve --host 127.0.0.1 --port
 核心包位于 `src/magnesium_flux_accum/`，采用严格单向依赖（DAG）划分 7 个独立业务子包，每个子包仅暴露 `__init__.py`、`dto.py` 与 `facade.py` 公共契约，顶层由 `coordinator.py`、`cli.py` 与 `http_api.py` 编排：
 
 1. `crucible_tap_intake`：坩埚出镁取样分片接入、因果时间窗水位线截断、清炉/空坩埚/坏点掩码隔离与规范键排序。
-2. `smelt_epoch_db`：基于 SQLite WAL 的精炼规则代际持久化（`smelt_epochs`、`tap_commits`、`hearth_snapshots`），提供 `BEGIN IMMEDIATE` 乐观锁、幂等提交去重、撤回登记与原子版本回滚。
+2. `smelt_epoch_db`：基于 SQLite WAL 的精炼规则代际持久化（`smelt_epochs`、`tap_commits`、`commit_shards`、`hearth_snapshots`），提供 `BEGIN IMMEDIATE` 乐观锁、幂等提交去重、逐批分片归档、撤回登记与原子版本回滚。
 3. `dross_assay_scaler`：高基线炉温与熔剂化验指标锚点中心化缩放，处理零方差与空有效炉次保护。
 4. `oxide_burst_gate`：氧化夹杂突增漂移监测、极端异常得分防上下溢归一权重计算以及离群保温炉膛隔离。
 5. `hearth_shard_merge`：基于 `decimal.Decimal` 24 位高精度定点上下文的多炉膛分片归约、跨切分等价合并与迟到炉次精确撤回。
@@ -47,6 +47,7 @@ PYTHONPATH=src python3 -m magnesium_flux_accum.cli serve --host 127.0.0.1 --port
 - `GET /healthz`：健康检查与当前激活精炼规则代际状态。
 - `GET /routes`：返回服务全部注册路由清单。
 - `POST /api/v1/smelting/taps`：提交一批坩埚出镁精炼取样（支持 `commit_key` 幂等重放、水位线与规则代际校验），返回缩放统计、炉膛归约摘要、梯度更新及氧化夹杂裁决。
+- `POST /api/v1/smelting/retract`：撤回已提交批次。当班窗口（默认最近 128 批）内撤回立即生效，汇总/配比/快照与剔除该批后的整批重算一致；隔班旧批撤回登记即时持久、数值延后至下一班次边界压实或服务重启恢复时生效；重试撤回幂等，不重复扣减。
 - `GET /api/v1/smelting/state`：查询当前激活精炼规则版本、累积梯度向量、有效出镁计数、炉膛快照与最新水位线。
 - `GET /api/v1/smelting/audit`：查询精炼代际变更记录、已提交批次、撤回登记与离群炉膛隔离审计。
 - `POST /api/v1/smelting/rollback`：按目标规则版本号与期望乐观锁版本执行精炼规则原子回滚，并触发下游梯度累积器状态隔离。

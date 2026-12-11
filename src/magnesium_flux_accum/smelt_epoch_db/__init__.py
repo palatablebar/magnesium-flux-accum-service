@@ -2,6 +2,7 @@
 
 from .dto import (
     AuditTrailView,
+    CommittedShardArchive,
     EpochNotFoundError,
     HearthSnapshotRecord,
     SmeltEpochRule,
@@ -12,6 +13,7 @@ from .facade import SmeltEpochDbService
 
 __all__ = [
     "AuditTrailView",
+    "CommittedShardArchive",
     "EpochNotFoundError",
     "HearthSnapshotRecord",
     "SmeltEpochDbService",

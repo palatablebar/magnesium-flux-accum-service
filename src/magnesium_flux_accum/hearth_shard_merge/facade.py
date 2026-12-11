@@ -53,6 +53,33 @@ def _make_accumulator(
     return HearthShardAccumulator(epoch_version, hearth_id, sample_count, q_weight, q_grad, q_sq, digest)
 
 
+def accumulator_to_payload(acc: HearthShardAccumulator) -> dict[str, str | int]:
+    """Serialize an accumulator into JSON-compatible primitives (Decimals as strings)."""
+    return {
+        "sample_count": acc.sample_count,
+        "weight_sum": str(acc.weight_sum),
+        "grad_sum": [str(acc.weighted_grad_sum[0]), str(acc.weighted_grad_sum[1]), str(acc.weighted_grad_sum[2])],
+        "sq_res_sum": str(acc.weighted_sq_residual_sum),
+    }
+
+
+def accumulator_from_payload(
+    epoch_version: int, hearth_id: str, payload: Mapping[str, object]
+) -> HearthShardAccumulator:
+    """Rebuild an accumulator from its archived payload, re-quantized on the 1e-15 lattice."""
+    grad_raw = payload["grad_sum"]
+    if not isinstance(grad_raw, Sequence) or len(grad_raw) != 3:
+        raise ValueError("archived grad_sum must be a 3-element sequence")
+    return _make_accumulator(
+        epoch_version,
+        hearth_id,
+        int(payload["sample_count"]),  # type: ignore[arg-type]
+        Decimal(str(payload["weight_sum"])),
+        (Decimal(str(grad_raw[0])), Decimal(str(grad_raw[1])), Decimal(str(grad_raw[2]))),
+        Decimal(str(payload["sq_res_sum"])),
+    )
+
+
 class HearthShardMergeService:
     """Order-invariant 24-digit Decimal shard reducer supporting exact late retraction."""
 

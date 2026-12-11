@@ -15,6 +15,7 @@ REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "description": "Service liveness and active epoch"},
     {"method": "GET", "path": "/routes", "description": "List all registered HTTP routes"},
     {"method": "POST", "path": "/api/v1/smelting/taps", "description": "Submit refining tap batch"},
+    {"method": "POST", "path": "/api/v1/smelting/retract", "description": "Retract a committed tap batch"},
     {"method": "GET", "path": "/api/v1/smelting/state", "description": "Query active epoch and flux state"},
     {"method": "GET", "path": "/api/v1/smelting/audit", "description": "Query epoch, commit, and snapshot audit"},
     {"method": "POST", "path": "/api/v1/smelting/rollback", "description": "Rollback refining epoch rule"},
@@ -81,6 +82,22 @@ class SmeltingRouter:
                     watermark_ms=watermark_ms,
                     exclude_isolated=exclude_isolated,
                 )
+                return (HTTPStatus.OK, result)
+
+            if upper_method == "POST" and path == "/api/v1/smelting/retract":
+                payload = self._decode_json(body)
+                commit_key = str(payload.get("commit_key", "")).strip()
+                if not commit_key:
+                    return (HTTPStatus.BAD_REQUEST, {"error": "commit_key is required"})
+                reason = str(payload.get("reason", "late_shard_retract"))
+                result = self.coordinator.retract_committed_batch(
+                    commit_key=commit_key, reason=reason
+                )
+                if not result.get("commit_found", False):
+                    return (
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "commit_not_found", "commit_key": commit_key},
+                    )
                 return (HTTPStatus.OK, result)
 
             if upper_method == "POST" and path == "/api/v1/smelting/rollback":

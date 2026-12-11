@@ -11,6 +11,7 @@ from typing import Any, Iterator
 
 from .dto import (
     AuditTrailView,
+    CommittedShardArchive,
     EpochNotFoundError,
     HearthSnapshotRecord,
     SmeltEpochRule,
@@ -54,6 +55,13 @@ class SmeltEpochDbService:
                 "digest TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, "
                 "created_at_ms INTEGER NOT NULL, "
                 "FOREIGN KEY(epoch_version) REFERENCES smelt_epochs(epoch_version))"
+            )
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS commit_shards ("
+                "commit_key TEXT PRIMARY KEY, epoch_version INTEGER NOT NULL, "
+                "activation_seq INTEGER NOT NULL, decay_hint REAL NOT NULL, "
+                "shards_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, "
+                "FOREIGN KEY(commit_key) REFERENCES tap_commits(commit_key))"
             )
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS hearth_snapshots ("
@@ -102,6 +110,18 @@ class SmeltEpochDbService:
             digest=str(row["digest"]),
             response_payload=json.loads(str(row["payload_json"])),
             status=str(row["status"]),
+            created_at_ms=int(row["created_at_ms"]),
+        )
+
+    def _row_to_archive(self, row: sqlite3.Row) -> CommittedShardArchive:
+        return CommittedShardArchive(
+            commit_key=str(row["commit_key"]),
+            epoch_version=int(row["epoch_version"]),
+            activation_seq=int(row["activation_seq"]),
+            watermark_ms=int(row["watermark_ms"]),
+            decay_hint=float(row["decay_hint"]),
+            shards_payload=json.loads(str(row["shards_json"])),
+            response_payload=json.loads(str(row["payload_json"])),
             created_at_ms=int(row["created_at_ms"]),
         )
 
@@ -223,8 +243,16 @@ class SmeltEpochDbService:
         active_count: int,
         digest: str,
         response_payload: dict[str, Any],
+        activation_seq: int = 1,
+        decay_hint: float = 1.0,
+        shard_archive: dict[str, Any] | None = None,
     ) -> tuple[TapCommitReceipt, bool]:
-        """Persist a batch commit idempotently; returns (receipt, is_replay)."""
+        """Persist a batch commit idempotently; returns (receipt, is_replay).
+
+        When ``shard_archive`` is provided, the per-hearth shard payload is written
+        to ``commit_shards`` inside the same BEGIN IMMEDIATE transaction so a crash
+        can never leave a commit without its retraction archive.
+        """
         if not commit_key.strip():
             raise ValueError("commit_key must be non-empty")
         with self._immediate_tx() as cur:
@@ -241,6 +269,14 @@ class SmeltEpochDbService:
                     digest, json.dumps(response_payload, sort_keys=True), now_ms,
                 ),
             )
+            if shard_archive is not None:
+                cur.execute(
+                    "INSERT INTO commit_shards VALUES (?,?,?,?,?,?)",
+                    (
+                        commit_key, epoch_version, activation_seq, float(decay_hint),
+                        json.dumps(shard_archive, sort_keys=True), now_ms,
+                    ),
+                )
             return (
                 TapCommitReceipt(
                     commit_key, epoch_version, watermark_ms, active_count,
@@ -256,6 +292,48 @@ class SmeltEpochDbService:
                 "SELECT * FROM tap_commits WHERE commit_key = ?", (commit_key,)
             ).fetchone()
             return None if row is None else self._row_to_commit(row)
+
+    def get_commit_archive(self, commit_key: str) -> CommittedShardArchive | None:
+        """Fetch the archived shard payload for one commit, if present."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT cs.commit_key, cs.epoch_version, cs.activation_seq, cs.decay_hint, "
+                "cs.shards_json, cs.created_at_ms, tc.watermark_ms, tc.payload_json "
+                "FROM commit_shards cs JOIN tap_commits tc ON tc.commit_key = cs.commit_key "
+                "WHERE cs.commit_key = ?",
+                (commit_key,),
+            ).fetchone()
+            return None if row is None else self._row_to_archive(row)
+
+    def iter_activation_archives(
+        self, epoch_version: int, activation_seq: int
+    ) -> Iterator[CommittedShardArchive]:
+        """Stream COMMITTED shard archives of one activation in original commit order.
+
+        Rows are yielded one at a time so recovery and compaction stay O(1) in
+        transient memory per commit instead of materializing the full history.
+        """
+        cursor = self._conn.execute(
+            "SELECT cs.commit_key, cs.epoch_version, cs.activation_seq, cs.decay_hint, "
+            "cs.shards_json, cs.created_at_ms, tc.watermark_ms, tc.payload_json "
+            "FROM commit_shards cs JOIN tap_commits tc ON tc.commit_key = cs.commit_key "
+            "WHERE tc.status = 'COMMITTED' AND cs.epoch_version = ? AND cs.activation_seq = ? "
+            "ORDER BY cs.rowid ASC",
+            (epoch_version, activation_seq),
+        )
+        for row in cursor:
+            yield self._row_to_archive(row)
+
+    def fetch_retracted_commit_keys(self, epoch_version: int, activation_seq: int) -> frozenset[str]:
+        """Return commit keys already marked RETRACTED within the given activation."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT cs.commit_key FROM commit_shards cs "
+                "JOIN tap_commits tc ON tc.commit_key = cs.commit_key "
+                "WHERE tc.status = 'RETRACTED' AND cs.epoch_version = ? AND cs.activation_seq = ?",
+                (epoch_version, activation_seq),
+            ).fetchall()
+            return frozenset(str(r["commit_key"]) for r in rows)
 
     def record_retraction(self, commit_key: str, reason: str = "late_shard_retract") -> bool:
         """Idempotently mark an existing batch commit as retracted."""

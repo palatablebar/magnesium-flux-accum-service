@@ -10,6 +10,8 @@ from .facade import (
     DECIMAL_PRECISION,
     QUANT_UNIT,
     HearthShardMergeService,
+    accumulator_from_payload,
+    accumulator_to_payload,
     quantize_decimal,
 )
 
@@ -21,5 +23,7 @@ __all__ = [
     "MergedHearthSummary",
     "QUANT_UNIT",
     "ShardRetractionReceipt",
+    "accumulator_from_payload",
+    "accumulator_to_payload",
     "quantize_decimal",
 ]

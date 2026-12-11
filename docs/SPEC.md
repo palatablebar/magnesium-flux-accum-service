@@ -36,6 +36,10 @@
 4. **高精度可逆撤回不变量**：对已合并分片执行撤回后，剩余炉膛聚合状态与从未合入该分片的状态差值必须 `< 1e-12`；对同一分片重复撤回保持幂等。
 5. **换版与回滚隔离不变量**：当 `epoch_version` 切换或执行回滚时，梯度累积器自动隔离旧代际状态并清零旧累积量，同时拒绝将旧代际分片混入新代际归约。
 6. **幂等提交与乐观锁不变量**：相同 `commit_key` 重复提交必须返回首次提交快照而不重复更新状态；规则更新或回滚若 `expected_version` 与库内当前版本不符，必须抛出版本冲突异常。
+7. **分级撤回一致性不变量**：撤回按批龄分级生效——
+   - 当班窗口（默认最近 128 批）内的批次撤回**立即生效**：返回时汇总、精炼剂配比参数与炉膛快照即与"剔除该批后的整批重算"逐位一致；
+   - 窗口外旧批（隔班）撤回**登记即时持久、数值延后生效**：`tap_commits` 立即标记 `RETRACTED`（审计可见、重试幂等、崩溃不丢），数值修正延后至下一班次边界（有待压实撤回时的首个新批提交）或服务重启恢复时，通过 `commit_shards` 归档整批重算生效；
+   - 服务中断重启后必须从归档恢复炉况，且与中断前状态一致；任何时点上重试撤回不得重复扣减。
 
 ## 3. HTTP API 规范
 
@@ -74,8 +78,22 @@
 ```
 返回 `200 OK`，包含 `idempotent_replay`、`epoch_version`、`active_count`、`masked_count`、`future_quarantined`、`isolated_hearths`、`grad_vector`、`flux_weights`、`digest`。
 
+### `POST /api/v1/smelting/retract`
+请求体：
+```json
+{
+  "commit_key": "batch-2026-001",
+  "reason": "assay_abnormal"
+}
+```
+返回 `200 OK`（若 `commit_key` 未提交过返回 `404 Not Found`），包含：
+- `effective`：`"immediate"`（当班窗口内，撤回返回即生效）、`"deferred"`（隔班旧批，登记即时持久、数值延后至下一班次边界压实或服务恢复时生效）、`"none"`（批次不存在或属于已隔离的旧代际）；
+- `retracted` / `already_retracted`：本次调用是否完成 `RETRACTED` 状态迁移、此前是否已撤回（重试幂等，不重复扣减）；
+- `retracted_samples` / `pending_samples`：本次立即扣减的样本数 / 延后待压实扣减的样本数；
+- `pending_compaction`、`remaining_samples`、`merged_digest`。
+
 ### `GET /api/v1/smelting/state`
-返回当前激活规则代际、最新水位线、有效累计样本数、精炼剂配比参数向量、炉膛归约摘要与最近检查点哈希。
+返回当前激活规则代际、最新水位线、有效累计样本数、精炼剂配比参数向量、炉膛归约摘要与最近检查点哈希；`retraction` 字段给出撤回窗口大小与待压实标志（`pending_compaction`）。
 
 ### `GET /api/v1/smelting/audit`
 返回规则代际历史、提交与撤回审计记录以及离群炉膛隔离事件。
